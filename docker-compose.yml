@@ -1,0 +1,66 @@
+# Jenkins lab stack. Start with:  docker compose up -d --build
+# Optional GitHub-webhook relay: set SMEE_URL in .env, then
+#   docker compose --profile webhook up -d
+name: cicd-jenkins
+
+services:
+  # Docker-in-Docker daemon that Jenkins uses for the Docker deployment bonus.
+  jenkins-docker:
+    image: docker:dind
+    container_name: jenkins-docker
+    privileged: true
+    restart: unless-stopped
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - jenkins-docker-certs:/certs/client
+      - jenkins-data:/var/jenkins_home
+    networks:
+      jenkins-net:
+        ipv4_address: 172.30.0.20
+        aliases: [docker]
+
+  # Jenkins controller (UI on http://localhost:8080).
+  jenkins:
+    build: ./jenkins
+    image: cicd-jenkins:lts
+    container_name: jenkins
+    restart: unless-stopped
+    depends_on: [jenkins-docker]
+    environment:
+      DOCKER_HOST: tcp://docker:2376
+      DOCKER_CERT_PATH: /certs/client
+      DOCKER_TLS_VERIFY: "1"
+    ports:
+      - "8080:8080"     # web UI
+      - "50000:50000"   # inbound agents
+    volumes:
+      - jenkins-data:/var/jenkins_home
+      - jenkins-docker-certs:/certs/client:ro
+    networks:
+      jenkins-net:
+        ipv4_address: 172.30.0.10
+
+  # Bonus: relays GitHub webhooks (via smee.io) to Jenkins, since GitHub
+  # cannot reach localhost directly. Only runs with --profile webhook.
+  smee:
+    image: node:20-alpine
+    container_name: jenkins-smee
+    profiles: [webhook]
+    restart: unless-stopped
+    depends_on: [jenkins]
+    command: ["npx", "--yes", "smee-client", "--url", "${SMEE_URL:-}", "--target", "http://jenkins:8080/github-webhook/"]
+    networks:
+      jenkins-net:
+        ipv4_address: 172.30.0.30
+
+networks:
+  jenkins-net:
+    name: jenkins-net
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  jenkins-data:
+  jenkins-docker-certs:
